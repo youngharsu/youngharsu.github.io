@@ -453,18 +453,256 @@ h1 span{color:var(--muted);font-weight:500}
 .iedsl{display:grid;grid-template-columns:88px minmax(0,1fr) 40px;align-items:center;gap:10px;width:100%;max-width:520px;font-size:13.5px;color:var(--muted)}
 .iedsl input{width:100%;min-width:0;accent-color:var(--accent)}
 .iedsl output{text-align:right;font-variant-numeric:tabular-nums;color:var(--fg)}
+/* master lock: while locked, everything except the lock screen is hidden */
+html.yh-locked{overflow:hidden}
+html.yh-locked body>*:not(#lockscr):not(#yhfx){visibility:hidden!important}
+#lockscr{position:fixed;inset:0;z-index:100;background-color:var(--bg);background-image:var(--bgimg);background-size:var(--bgsize);display:flex;align-items:center;justify-content:center;padding:24px;overflow-y:auto}
+#lockscr[hidden]{display:none}
+.lockform{width:100%;max-width:360px;display:flex;flex-direction:column;gap:12px;align-items:stretch;text-align:center}
+.lockform .brand{justify-content:center;margin-bottom:6px}
+.locktitle{font:700 24px/1.15 var(--display);margin:0}
+.lockform .cin{text-align:center}
+.lockform .cbtn{width:100%}
+.lockform .note{min-height:1.2em;margin:0;color:var(--danger)}
+.lockreset{display:flex;flex-direction:column;gap:10px;background:var(--raise);border:1px solid var(--line);border-radius:14px;padding:14px;text-align:left;font-size:13.5px}
+.lockreset[hidden]{display:none}
+.lockreset p{margin:0;color:var(--muted)}
+.lockreset .ghost{border-color:var(--danger);color:var(--danger);height:42px;border-radius:12px}
+#lockbox[hidden],#allbox[hidden],#lockon[hidden],#lockset[hidden]{display:none}
+#lockon .hact{margin-bottom:12px}
+.lkopts{margin:6px 0 0}
+/* goals */
+.grow{display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--line);padding:12px 0}
+.grow:last-child{border-bottom:0}
+.gtop{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.gname{font-weight:500;overflow-wrap:anywhere;min-width:0}
+.grow.done .gname{color:var(--muted);text-decoration:line-through}
+.gmeta{color:var(--muted);font-size:12.5px;display:block;margin-top:2px;font-weight:400}
+.gmeta.late{color:var(--danger)}
+.gprog{display:flex;align-items:center;gap:10px}
+.gprog input[type=range]{flex:1;min-width:0;accent-color:var(--accent);height:28px}
+.gpct{font-variant-numeric:tabular-nums;font-size:13px;color:var(--muted);width:42px;text-align:right}
+.gact{display:flex;gap:8px;flex-wrap:wrap}
+.gact .ghost{height:36px}
+.gact .prom{border-color:var(--accent);color:var(--accent)}
+.hform input[type=date].cin{max-width:220px}
+.hform input[type=range]{width:100%;accent-color:var(--accent)}
 </style>
 </head>
 <body>
+<div id="lockscr" role="dialog" aria-modal="true" aria-label="App locked" hidden>
+  <form class="lockform" id="lockform" autocomplete="off">
+    <div class="brand"><i></i>YOUNG HARSU</div>
+    <h1 class="locktitle">App is locked</h1>
+    <input class="cin" id="lockpw" type="password" autocomplete="current-password" placeholder="Enter your password" aria-label="Password" maxlength="100">
+    <button type="submit" class="cbtn">Unlock</button>
+    <p class="note" id="locknote" role="alert"></p>
+    <button type="button" class="vmore" id="lockforgot" style="align-self:center">Forgot password?</button>
+    <div class="lockreset" id="lockreset" hidden>
+      <p>There is no way to recover a forgotten password, because nothing is stored anywhere else. You can erase all data on this device and start fresh. If you have an exported backup, you can import it afterwards.</p>
+      <button type="button" class="ghost" id="lockerase">Erase all data on this device</button>
+    </div>
+  </form>
+</div>
+<script>
+/* Master lock: one password for the whole app. The password is never stored, only a salted hash of it. */
+(function () {
+  var KEY = 'yh-lock', root = document.documentElement, unlocked = false, away = 0, grace = 0, fails = 0, waitUntil = 0;
+  var $ = function (s) { return document.querySelector(s); };
+  function load() { try { var v = JSON.parse(localStorage.getItem(KEY)); return v && typeof v.hash === 'string' && typeof v.salt === 'string' ? v : null; } catch (e) { return null; } }
+  function save(o) { try { localStorage.setItem(KEY, JSON.stringify(o)); return localStorage.getItem(KEY) !== null; } catch (e) { return false; } }
+  function b64(buf) { var a = new Uint8Array(buf), s = ''; for (var i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return btoa(s); }
+  function unb64(s) { var b = atob(s), a = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; }
+  function randSalt() {
+    var a = new Uint8Array(16);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(a); else for (var i = 0; i < 16; i++) a[i] = Math.floor(Math.random() * 256);
+    return b64(a);
+  }
+  /* fallback hash for browsers without WebCrypto (some file:// pages) */
+  function cyrb53(str, seed) {
+    var h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed, ch;
+    for (var i = 0; i < str.length; i++) { ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+  function derive(pw, salt, alg) {
+    if (alg === 'pbkdf2' && window.crypto && crypto.subtle) {
+      var enc = new TextEncoder();
+      return crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits']).then(function (k) {
+        return crypto.subtle.deriveBits({ name: 'PBKDF2', salt: unb64(salt), iterations: 150000, hash: 'SHA-256' }, k, 256);
+      }).then(b64);
+    }
+    var s = salt + '|' + pw, out = '';
+    for (var i = 0; i < 2000; i++) { s = cyrb53(s, i); out = s; }
+    return Promise.resolve(out);
+  }
+  function newRecord(pw, auto) {
+    var alg = window.crypto && crypto.subtle ? 'pbkdf2' : 'js', salt = randSalt();
+    return derive(pw, salt, alg).then(function (h) { return { v: 1, alg: alg, salt: salt, hash: h, auto: auto || 'off' }; });
+  }
+  function check(pw) {
+    var rec = load(); if (!rec) return Promise.resolve(true);
+    return derive(pw, rec.salt, rec.alg).then(function (h) { return h === rec.hash; });
+  }
 
+  /* ----- lock screen ----- */
+  function showLock() {
+    unlocked = false; root.classList.add('yh-locked');
+    var scr = $('#lockscr'); if (!scr) return;
+    scr.hidden = false; $('#lockpw').value = ''; $('#locknote').textContent = ''; $('#lockreset').hidden = true;
+    setTimeout(function () { try { $('#lockpw').focus(); } catch (e) {} }, 60);
+  }
+  function hideLock() {
+    unlocked = true; root.classList.remove('yh-locked'); $('#lockscr').hidden = true; $('#lockpw').value = '';
+    try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+  }
+  if (load()) root.classList.add('yh-locked');
+  document.addEventListener('DOMContentLoaded', function () {
+    if (load()) showLock();
+    $('#lockform').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var pw = $('#lockpw').value, note = $('#locknote'), now = Date.now();
+      if (now < waitUntil) { note.textContent = 'Too many tries. Wait ' + Math.ceil((waitUntil - now) / 1000) + ' seconds.'; return; }
+      if (!pw) { note.textContent = 'Type your password.'; return; }
+      check(pw).then(function (ok) {
+        if (ok) { fails = 0; hideLock(); return; }
+        fails++; $('#lockpw').value = '';
+        if (fails >= 5) { waitUntil = Date.now() + 30000; fails = 0; note.textContent = 'Too many wrong tries. Wait 30 seconds.'; }
+        else note.textContent = 'Wrong password. Try again.';
+        $('#lockpw').focus();
+      });
+    });
+    $('#lockforgot').addEventListener('click', function () { $('#lockreset').hidden = !$('#lockreset').hidden; });
+    $('#lockerase').addEventListener('click', function () {
+      if (!confirm('Erase ALL data on this device (tasks, journal, habits, goals, ideas, Vault, photos) and remove the password? This cannot be undone.')) return;
+      var word = prompt('To confirm, type ERASE in capital letters.');
+      if (word !== 'ERASE') return;
+      try { var ks = []; for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k && k.indexOf('yh-') === 0) ks.push(k); } ks.forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
+      var done = false, go = function () { if (!done) { done = true; location.reload(); } };
+      try { var r = indexedDB.deleteDatabase('yh-workspace'); r.onsuccess = go; r.onerror = go; r.onblocked = function () { setTimeout(go, 1500); }; } catch (e) { go(); }
+      setTimeout(go, 4000);
+    });
+
+    /* ----- settings card ----- */
+    var box = $('#lockbox'), btn = $('#lockbtn'), mode = '', msgT = null;
+    var AUTO = [['off', 'Only when I open the app'], ['0', 'When I leave the app'], ['5', 'After 5 min away'], ['15', 'After 15 min away']];
+    function msg(m) { var n = $('#lockmsg'); n.textContent = m; clearTimeout(msgT); msgT = setTimeout(function () { n.textContent = ''; }, 7000); }
+    function drawAuto() {
+      var rec = load(), c = $('#lkauto'); c.textContent = '';
+      AUTO.forEach(function (o) {
+        var b = document.createElement('button'); b.type = 'button'; b.textContent = o[1];
+        b.setAttribute('aria-pressed', rec && rec.auto === o[0] ? 'true' : 'false');
+        b.addEventListener('click', function () { var r = load(); if (!r) return; r.auto = o[0]; save(r); drawAuto(); });
+        c.appendChild(b);
+      });
+    }
+    function draw() {
+      var rec = load();
+      btn.textContent = rec ? 'Master lock: On' : 'Master lock';
+      $('#lockstat').textContent = rec ? 'Your app is protected. It asks for the password every time you open it.' : 'Set a password for the whole app (Journal, Creator Studio and Vault). Without it, anyone who opens this app can see everything.';
+      $('#lockon').hidden = !rec;
+      if (!rec && !mode) mode = 'set';
+      $('#lockset').hidden = !mode;
+      $('#lkcurw').hidden = mode !== 'change' && mode !== 'remove';
+      $('#lknewwrap').hidden = mode === 'remove';
+      $('#lknewlab').textContent = mode === 'change' ? 'New password (at least 4 characters)' : 'Password (at least 4 characters)';
+      $('#lksave').textContent = mode === 'set' ? 'Turn on lock' : mode === 'change' ? 'Save new password' : 'Remove password';
+      $('#lkcancel').hidden = !rec;
+      drawAuto();
+    }
+    function openMode(m) { mode = m; ['#lkcur', '#lknew', '#lkcon'].forEach(function (s) { $(s).value = ''; }); draw(); var f = m === 'set' ? '#lknew' : m === 'remove' ? '#lkcur' : '#lkcur'; try { $(f).focus(); } catch (e) {} }
+    btn.addEventListener('click', function () {
+      box.hidden = !box.hidden; btn.setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
+      if (!box.hidden) { mode = load() ? '' : 'set'; draw(); box.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    });
+    $('#lockclose').addEventListener('click', function () { box.hidden = true; btn.setAttribute('aria-expanded', 'false'); });
+    $('#locknow').addEventListener('click', function () { if (load()) showLock(); });
+    $('#lockchg').addEventListener('click', function () { openMode('change'); });
+    $('#lockrem').addEventListener('click', function () { openMode('remove'); });
+    $('#lkcancel').addEventListener('click', function () { mode = ''; ['#lkcur', '#lknew', '#lkcon'].forEach(function (s) { $(s).value = ''; }); draw(); });
+    $('#lockset').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var cur = $('#lkcur').value, n1 = $('#lknew').value, n2 = $('#lkcon').value, rec = load();
+      function finish(text) { mode = ''; ['#lkcur', '#lknew', '#lkcon'].forEach(function (s) { $(s).value = ''; }); draw(); msg(text); }
+      function setNew() {
+        if (n1.length < 4) { msg('Use at least 4 characters.'); return; }
+        if (n1 !== n2) { msg('The two passwords are not the same.'); return; }
+        newRecord(n1, rec ? rec.auto : 'off').then(function (r) {
+          if (!save(r)) { msg('Could not save the password. Your browser may be blocking storage.'); return; }
+          unlocked = true; finish(mode === 'change' ? 'Password changed.' : 'Master lock is on. The app will ask for this password when you open it.');
+        });
+      }
+      if (mode === 'set') { setNew(); return; }
+      check(cur).then(function (ok) {
+        if (!ok) { msg('The current password is wrong.'); return; }
+        if (mode === 'change') setNew();
+        else { try { localStorage.removeItem(KEY); } catch (x) {} finish('Password removed. The app is no longer locked.'); }
+      });
+    });
+    draw();
+  });
+
+  /* ----- lock again after leaving ----- */
+  document.addEventListener('click', function (e) {
+    if (e.target && e.target.closest && e.target.closest('label[for],input[type=file],#timgadd,#timgedit')) grace = Date.now() + 120000;
+  }, true);
+  document.addEventListener('visibilitychange', function () {
+    var rec = load(); if (!rec || !unlocked) return;
+    if (document.hidden) { away = Date.now(); return; }
+    if (rec.auto === 'off' || !away || Date.now() < grace) return;
+    if (Date.now() - away >= (+rec.auto) * 60000) showLock();
+  });
+  window.YHLOCK = { isLocked: function () { return !!load() && !unlocked; } };
+})();
+</script>
 
 <div class="wrap">
   <div class="top">
     <div class="brand"><i></i>YOUNG HARSU</div>
     <button type="button" class="ghost" id="installbtn" aria-expanded="false" hidden>Install app</button>
     <button type="button" class="ghost" id="themebtn" aria-expanded="false">Theme &amp; sound</button>
+    <button type="button" class="ghost" id="lockbtn" aria-expanded="false">Master lock</button>
+    <button type="button" class="ghost" id="allbtn" aria-expanded="false">Backup all</button>
     <div class="sync" id="sync" data-s="device" aria-live="polite"><b></b><span id="synctext">Saved on this device</span></div>
   </div>
+
+  <section class="card" id="lockbox" hidden aria-label="Master lock">
+    <div class="ch"><h2 class="ct">Master lock</h2><button type="button" class="ghost" id="lockclose">Close</button></div>
+    <p class="bhelp" id="lockstat"></p>
+    <div id="lockon" hidden>
+      <div class="hact">
+        <button type="button" class="cbtn" id="locknow">Lock now</button>
+        <button type="button" class="ghost" id="lockchg">Change password</button>
+        <button type="button" class="ghost" id="lockrem">Remove password</button>
+      </div>
+      <span class="hlab">Lock the app again</span>
+      <div class="chips lkopts" id="lkauto" role="group" aria-label="Lock the app again"></div>
+      <p class="hint">The app always asks for your password when you open it. Pick when it should ask again after you leave it.</p>
+    </div>
+    <form class="hform" id="lockset" autocomplete="off" hidden>
+      <div id="lkcurw"><label class="hlab" for="lkcur">Current password</label>
+        <input class="cin" id="lkcur" type="password" autocomplete="current-password"></div>
+      <div id="lknewwrap"><label class="hlab" for="lknew" id="lknewlab">New password (at least 4 characters)</label>
+        <input class="cin" id="lknew" type="password" autocomplete="new-password" maxlength="100">
+        <label class="hlab" for="lkcon" style="margin-top:12px">Type it again</label>
+        <input class="cin" id="lkcon" type="password" autocomplete="new-password" maxlength="100"></div>
+      <div class="hact"><button type="submit" class="cbtn" id="lksave">Turn on lock</button><button type="button" class="ghost" id="lkcancel">Cancel</button></div>
+    </form>
+    <p class="note" id="lockmsg" aria-live="polite"></p>
+    <p class="hint">This password keeps other people out of the app on this device. It does not encrypt your data, and it cannot be recovered. If you forget it, the only way in is to erase this device's data, so keep a backup.</p>
+  </section>
+
+  <section class="card" id="allbox" hidden aria-label="Backup all workspaces">
+    <div class="ch"><h2 class="ct">Backup all workspaces</h2><button type="button" class="ghost" id="allclose">Close</button></div>
+    <p class="bhelp">One file with your Journal, Creator Studio and Vault together. When you export, choose Today, Last 7 days, Last 28 days or All data. Import puts everything back in the right place and never deletes what is already here. Habits and goals are always included in full.</p>
+    <div class="bk">
+      <button type="button" class="ghost" id="allexport">Export all</button>
+      <label class="ghost" for="allimport" role="button" tabindex="0" id="allimportl">Import all</label>
+      <input type="file" id="allimport" accept=".json,application/json">
+    </div>
+    <p class="note" id="allnote" aria-live="polite"></p>
+  </section>
 
   <section class="card" id="themebox" hidden aria-label="Theme">
     <div class="ch"><h2 class="ct">Choose a theme</h2></div>
@@ -610,6 +848,25 @@ h1 span{color:var(--muted);font-weight:500}
     <ul class="hlist" id="hlist"></ul>
     <p class="empty" id="hempty" hidden>No habits yet. Tap + New habit to create your first one, like Walk or Reading. You choose the name and the days.</p>
     <p class="note" id="hnote" aria-live="polite"></p>
+  </section>
+
+  <section class="card" id="goals" aria-label="Goals">
+    <div class="ch">
+      <div class="shead" style="margin:0"><h2 class="ct">Goals</h2><span class="tag" id="gnew" hidden>NEW</span><span class="ftot" id="gsum"></span></div>
+      <button type="button" class="cbtn" id="gadd">+ New goal</button>
+    </div>
+    <form class="hform" id="gform" hidden autocomplete="off">
+      <div><label class="hlab" for="gname">Your goal</label>
+        <input class="cin" id="gname" maxlength="120" placeholder="e.g. 1000 subscribers, Read 12 books, Save for a camera"></div>
+      <div><label class="hlab" for="gdate">Target date (optional)</label>
+        <input class="cin" id="gdate" type="date"></div>
+      <div><label class="hlab" for="gprog">Progress: <b id="gprogv">0%</b></label>
+        <input id="gprog" type="range" min="0" max="100" step="5" value="0"></div>
+      <div class="hact"><button type="submit" class="cbtn">Save</button><button type="button" class="ghost" id="gcancel">Cancel</button><button type="button" class="ghost" id="gdel" hidden>Delete goal</button></div>
+    </form>
+    <div id="glist"></div>
+    <p class="empty" id="gempty" hidden>No goals yet. Tap + New goal and write what you want to achieve. You can add a target date and move the progress bar as you get closer.</p>
+    <p class="note" id="gnote" aria-live="polite"></p>
   </section>
 
   <div class="row2">
@@ -804,7 +1061,7 @@ h1 span{color:var(--muted);font-weight:500}
    A copy is kept in memory so the app stays instant. Old localStorage data is moved over once, safely. */
 var YHDB = (function () {
   var NAME = 'yh-workspace', cache = {}, pend = {}, sizes = {}, db = null, mode = 'idb', timer = null, onErr = null;
-  var DATA = /^(yh-day-\d{4}-\d{2}-\d{2}|yh-ideas|yh-rough|yh-habits|yh-vault)$/;
+  var DATA = /^(yh-day-\d{4}-\d{2}-\d{2}|yh-ideas|yh-rough|yh-habits|yh-goals|yh-vault)$/;
   function req(r) { return new Promise(function (ok, no) { r.onsuccess = function () { ok(r.result); }; r.onerror = function () { no(r.error); }; }); }
   function done(tx) { return new Promise(function (ok, no) { tx.oncomplete = function () { ok(); }; tx.onerror = tx.onabort = function () { no(tx.error || new Error('aborted')); }; }); }
   function fire(e) { try { if (onErr) onErr(e); } catch (x) {} }
@@ -1950,7 +2207,7 @@ YHDB.init().then(function () {
       var data = null;
       try { data = JSON.parse(rd.result); } catch (err) {}
       input.value = '';
-      if (!data || data.app !== 'young-harsu-creator' || (!Array.isArray(data.ideas) && !Array.isArray(data.rough))) { cbnote('This does not look like a Creator Studio backup file.'); return; }
+      if (!data || data.app !== 'young-harsu-creator' || (!Array.isArray(data.ideas) && !Array.isArray(data.rough))) { cbnote(data && data.app === 'young-harsu-all' ? 'This is an all-workspaces backup. Use Backup all at the top, then Import all.' : 'This does not look like a Creator Studio backup file.'); return; }
       cbnote('Importing...');
       adoptIncoming(Array.isArray(data.ideas) ? data.ideas : [], data.images).then(function (added) {
         var n = mergeIdeas(data.ideas), m = mergeRough(data.rough);
@@ -2359,6 +2616,103 @@ YHDB.init().then(function () {
     saveHabits();
     return res;
   }
+  /* ---------- goals (journal): every goal is written by the person ---------- */
+  var GK = 'yh-goals', gEdit = null, gT = null;
+  function normGoal(x) {
+    x = x || {};
+    var now = new Date().toISOString(), done = !!x.done;
+    return {
+      id: typeof x.id === 'string' && x.id ? x.id.slice(0, 40) : nid(),
+      name: typeof x.name === 'string' ? x.name.replace(/\s+/g, ' ').trim().slice(0, 120) : '',
+      date: typeof x.date === 'string' && DAYRE.test(x.date) ? x.date : '',
+      progress: done ? 100 : Math.round(cl(x.progress, 0, 100, 0)),
+      done: done,
+      created: typeof x.created === 'string' && x.created ? x.created.slice(0, 40) : now,
+      updated: typeof x.updated === 'string' && x.updated ? x.updated.slice(0, 40) : (typeof x.created === 'string' && x.created ? x.created.slice(0, 40) : now)
+    };
+  }
+  function loadGoals() { var a = YHDB.get(GK); return Array.isArray(a) ? a.map(normGoal).filter(function (g) { return g.name; }).slice(0, 200) : []; }
+  var goals = loadGoals();
+  function gnote(m) { var n = $('#gnote'); n.textContent = m; clearTimeout(gT); gT = setTimeout(function () { n.textContent = ''; }, 6000); }
+  function saveGoals() { YHDB.set(GK, goals); drawStorage(); return true; }
+  function gById(id) { var r = null; goals.forEach(function (g) { if (g.id === id) r = g; }); return r; }
+  function gMeta(g) {
+    if (g.done) return { t: 'Done' + (g.date ? ' · target was ' + fmtDate(g.date) : ''), late: false };
+    if (!g.date) return { t: 'No target date', late: false };
+    var diff = Math.round((parseKey(g.date) - parseKey(todayKey())) / 86400000);
+    var left = diff === 0 ? 'due today' : diff === 1 ? '1 day left' : diff > 1 ? diff + ' days left' : diff === -1 ? 'overdue by 1 day' : 'overdue by ' + (-diff) + ' days';
+    return { t: 'Target ' + fmtDate(g.date) + ' · ' + left, late: diff < 0 };
+  }
+  function fmtDate(k) { return parseKey(k).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); }
+  function drawGoals() {
+    var box = $('#glist'); box.textContent = '';
+    var list = goals.slice().sort(function (a, b) {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      if (a.date !== b.date) return !a.date ? 1 : !b.date ? -1 : a.date < b.date ? -1 : 1;
+      return a.created < b.created ? -1 : 1;
+    });
+    var open = goals.filter(function (g) { return !g.done; }).length;
+    $('#gsum').textContent = goals.length ? open + ' active · ' + (goals.length - open) + ' done' : '';
+    $('#gempty').hidden = goals.length > 0 || !$('#gform').hidden;
+    list.forEach(function (g) {
+      var row = document.createElement('div'); row.className = 'grow' + (g.done ? ' done' : '');
+      var top = document.createElement('div'); top.className = 'gtop';
+      var nm = document.createElement('div'); nm.className = 'gname'; nm.textContent = g.name;
+      var m = gMeta(g), mt = document.createElement('span'); mt.className = 'gmeta' + (m.late ? ' late' : ''); mt.textContent = m.t;
+      nm.appendChild(mt); top.appendChild(nm); row.appendChild(top);
+      var pr = document.createElement('div'); pr.className = 'gprog';
+      var rg = document.createElement('input'); rg.type = 'range'; rg.min = 0; rg.max = 100; rg.step = 5; rg.value = g.progress; rg.disabled = g.done;
+      rg.setAttribute('aria-label', 'Progress for ' + g.name);
+      var pc = document.createElement('span'); pc.className = 'gpct'; pc.textContent = g.progress + '%';
+      rg.addEventListener('input', function () { pc.textContent = rg.value + '%'; });
+      rg.addEventListener('change', function () { g.progress = +rg.value; g.updated = new Date().toISOString(); saveGoals(); sfx('add'); });
+      pr.appendChild(rg); pr.appendChild(pc); row.appendChild(pr);
+      var act = document.createElement('div'); act.className = 'gact';
+      act.appendChild(vBtn(g.done ? 'Reopen' : 'Mark done', g.done ? 'ghost' : 'ghost prom', function () {
+        g.done = !g.done; if (g.done) g.progress = 100; else if (g.progress === 100) g.progress = 90;
+        g.updated = new Date().toISOString(); saveGoals(); drawGoals(); sfx(g.done ? 'all' : 'tap');
+      }));
+      act.appendChild(vBtn('Edit', 'ghost', function () { gOpen(g.id); }));
+      row.appendChild(act); box.appendChild(row);
+    });
+  }
+  function gOpen(id) {
+    var g = id ? gById(id) : null; gEdit = g ? g.id : null;
+    $('#gname').value = g ? g.name : ''; $('#gdate').value = g ? g.date : ''; $('#gprog').value = g ? g.progress : 0; $('#gprogv').textContent = (g ? g.progress : 0) + '%';
+    $('#gdel').hidden = !g; $('#gform').hidden = false; $('#gempty').hidden = true; $('#gadd').hidden = true;
+    $('#gname').focus();
+  }
+  function gClose() { gEdit = null; $('#gform').hidden = true; $('#gadd').hidden = false; drawGoals(); }
+  $('#gadd').addEventListener('click', function () { gOpen(null); });
+  $('#gcancel').addEventListener('click', gClose);
+  $('#gprog').addEventListener('input', function () { $('#gprogv').textContent = $('#gprog').value + '%'; });
+  $('#gform').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var name = $('#gname').value.replace(/\s+/g, ' ').trim();
+    if (!name) { gnote('Write your goal first.'); $('#gname').focus(); return; }
+    var date = $('#gdate').value, prog = +$('#gprog').value, g = gEdit ? gById(gEdit) : null, now = new Date().toISOString();
+    if (g) { g.name = name.slice(0, 120); g.date = DAYRE.test(date) ? date : ''; g.progress = prog; g.done = prog === 100; g.updated = now; }
+    else { if (goals.length >= 200) { gnote('You have reached the limit of 200 goals.'); return; } goals.push(normGoal({ name: name, date: date, progress: prog, done: prog === 100, created: now, updated: now })); }
+    saveGoals(); sfx('done'); gClose(); gnote(g ? 'Goal saved.' : 'Goal added. You can do it!');
+  });
+  $('#gdel').addEventListener('click', function () {
+    if (!confirm('Delete this goal? This cannot be undone.')) return;
+    goals = goals.filter(function (x) { return x.id !== gEdit; }); sfx('del'); saveGoals(); gClose();
+  });
+  /* merge: by id, else same name; the newer version wins */
+  function mergeGoals(list) {
+    var added = 0;
+    (Array.isArray(list) ? list : []).forEach(function (raw) {
+      var inc = normGoal(raw); if (!inc.name) return;
+      var same = null; goals.forEach(function (g) { if (g.id === inc.id) same = g; });
+      if (!same) { var nm = inc.name.toLowerCase(); goals.forEach(function (g) { if (!same && g.name.toLowerCase() === nm) same = g; }); }
+      if (!same) { goals.push(inc); added++; return; }
+      if (inc.updated > same.updated) { same.name = inc.name; same.date = inc.date; same.progress = inc.progress; same.done = inc.done; same.updated = inc.updated; }
+    });
+    saveGoals();
+    return added;
+  }
+  drawGoals();
   /* ---------- vault: notes and links (text only) ---------- */
   var VK = 'yh-vault', VPAGE = 50, vKind = 'note', vEdit = null, vQuery = '', vFilter = 'all', vLimit = VPAGE, vT = null, vbT = null;
   function cleanUrl(v) {
@@ -2581,7 +2935,7 @@ YHDB.init().then(function () {
       var data = null;
       try { data = JSON.parse(rd.result); } catch (err) {}
       input.value = '';
-      if (!data || data.app !== 'young-harsu-vault' || !Array.isArray(data.items)) { vbnote('This does not look like a Vault backup file.'); return; }
+      if (!data || data.app !== 'young-harsu-vault' || !Array.isArray(data.items)) { vbnote(data && data.app === 'young-harsu-all' ? 'This is an all-workspaces backup. Use Backup all at the top, then Import all.' : 'This does not look like a Vault backup file.'); return; }
       var old = JSON.stringify(vault), n = mergeVault(data.items);
       if (!saveVault()) { vault = JSON.parse(old).map(normVault); saveVault(); vbnote('Import failed: your device storage is full.'); }
       else vbnote(n ? 'Import done: ' + plural(n, 'new item') + '.' : 'Nothing new found. Everything is already here.');
@@ -2619,7 +2973,7 @@ YHDB.init().then(function () {
   vReset(); drawVault(); calcStorage();
 
   /* ---------- version list ("What's new") ---------- */
-  var VERSIONS = [["2026.12.12.4", "12 Dec 2026", 1, ["7 more Motion themes: Lo-fi Rain, Matrix Code, Fireflies, Sunset Waves, Gaming Pixels, Snowfall and Sakura Fall."]], ["2026.12.12.3", "12 Dec 2026", 1, ["4 new Motion themes: Starfield, Neon Rain, Aurora Flow and Floating Orbs. The background moves, and text stays easy to read on top.", "New Motion on/off switch in Theme & sound. Motion also pauses while the focus timer or teleprompter runs, and stays still if your phone has Reduce motion on.", "New Text colour: pick a colour for all text, choose any custom colour, or Reset. If a colour is hard to read on a theme, the theme's own colour is used there."]], ["2026.12.12.2", "12 Dec 2026", 1, ["Habits can now have a daily count. Set \"How many times a day\" (for example 6 glasses of water) and you get 6 boxes to tick one by one. The day is done when all boxes are ticked.", "New softer bell sounds, and every box you tick climbs a little musical scale.", "Sounds added almost everywhere: switching days and tabs, themes, pins, deletes, copy, photos, ideas, timer pause and reset, teleprompter."]], ["2026.12.12", "12 Dec 2026", 1, ["Photo editor has more tools: rotate left and right, flip, brightness, contrast, colour and black and white. They only change how the photo is shown, never the original.", "Vault: tick Done on an item you no longer need and it moves to the Archive folder. Untick it there to bring it back.", "Export now asks what to include first (today, 7 days, 28 days or all data, with or without photos) and shows the file size.", "Install guide now covers Android, iPhone and iPad, Windows, Mac, Linux and Chromebook.", "A few more soft sounds: adding a task, star ratings, mood, starting the timer and finishing a backup."]], ["2026.12.11.2", "11 Dec 2026", 1, ["Everything is now saved in a bigger and safer browser database (IndexedDB), so reference photos no longer run into the 5 MB limit.", "Reference photo editor: zoom, drag to move, live preview, Apply and Cancel. Your original photo is never changed, and Reset brings it back.", "New thumbnail ratios: 3:4 and Original (keeps the photo's own shape).", "Install button with step-by-step guides for Android, iPhone and computers.", "Small sounds when you finish a task or tick a habit, with a Sound on/off switch in the Theme menu.", "Storage meter now shows the real space available on your device.", "Creator Studio backups now include your photos. Older backups still import."]], ["2026.12.11", "11 Dec 2026", 1, ["Habits now have two buttons: Done and Missed. Missed breaks the streak and is counted separately.", "New Vault tab to save notes and links, each with a title. Search, pin, copy and open links directly.", "Vault has its own Export backup and Import backup.", "Storage meter at the bottom shows how much browser storage is used.", "New website description, and a version list (What's new) inside the app."]], ["2026.12.10", "10 Dec 2026", 1, ["Rough ideas in Creator Studio for quick unfinished video ideas, with tags and search.", "Habits in the Journal: make your own habits and pick the days.", "All app text rewritten in English.", "Website description and sitemap updated for the new link, and backup buttons renamed to Export backup / Import backup (9 Dec)."]], ["2026.12.09", "9 Dec 2026", 1, ["Creator Studio added: video ideas, thumbnail plans and scripts.", "Teleprompter, Split view and thumbnail ratios.", "Themes to choose from.", "Streak added to the Journal.", "App renamed to Young Harsu Workspace.", "Fixed slow app opening."]], ["2026.12.07", "7 Dec 2026", 1, ["Backup export and merge import.", "Tick sound for the focus timer.", "Full screen button for the focus timer.", "Note below the task box.", "Sitemap added for search engines."]], ["2026.12.06", "6 Dec 2026", 1, ["First version of the app: daily journal with tasks and a focus timer.", "Google verification file added."]]];
+  var VERSIONS = [["2026.12.12.5", "12 Dec 2026", 1, ["New Master lock: set one password for the whole app. Find it at the top. You can change or remove it, lock the app right now, and choose when it locks again.", "New Backup all at the top: one file with your Journal, Creator Studio and Vault. Choose Today, Last 7 days, Last 28 days or All data, and import it back in one tap.", "New Goals in the Journal: write your own goal, add a target date, move the progress bar and mark it done. Goals are included in backups."]], ["2026.12.12.4", "12 Dec 2026", 1, ["7 more Motion themes: Lo-fi Rain, Matrix Code, Fireflies, Sunset Waves, Gaming Pixels, Snowfall and Sakura Fall."]], ["2026.12.12.3", "12 Dec 2026", 1, ["4 new Motion themes: Starfield, Neon Rain, Aurora Flow and Floating Orbs. The background moves, and text stays easy to read on top.", "New Motion on/off switch in Theme & sound. Motion also pauses while the focus timer or teleprompter runs, and stays still if your phone has Reduce motion on.", "New Text colour: pick a colour for all text, choose any custom colour, or Reset. If a colour is hard to read on a theme, the theme's own colour is used there."]], ["2026.12.12.2", "12 Dec 2026", 1, ["Habits can now have a daily count. Set \"How many times a day\" (for example 6 glasses of water) and you get 6 boxes to tick one by one. The day is done when all boxes are ticked.", "New softer bell sounds, and every box you tick climbs a little musical scale.", "Sounds added almost everywhere: switching days and tabs, themes, pins, deletes, copy, photos, ideas, timer pause and reset, teleprompter."]], ["2026.12.12", "12 Dec 2026", 1, ["Photo editor has more tools: rotate left and right, flip, brightness, contrast, colour and black and white. They only change how the photo is shown, never the original.", "Vault: tick Done on an item you no longer need and it moves to the Archive folder. Untick it there to bring it back.", "Export now asks what to include first (today, 7 days, 28 days or all data, with or without photos) and shows the file size.", "Install guide now covers Android, iPhone and iPad, Windows, Mac, Linux and Chromebook.", "A few more soft sounds: adding a task, star ratings, mood, starting the timer and finishing a backup."]], ["2026.12.11.2", "11 Dec 2026", 1, ["Everything is now saved in a bigger and safer browser database (IndexedDB), so reference photos no longer run into the 5 MB limit.", "Reference photo editor: zoom, drag to move, live preview, Apply and Cancel. Your original photo is never changed, and Reset brings it back.", "New thumbnail ratios: 3:4 and Original (keeps the photo's own shape).", "Install button with step-by-step guides for Android, iPhone and computers.", "Small sounds when you finish a task or tick a habit, with a Sound on/off switch in the Theme menu.", "Storage meter now shows the real space available on your device.", "Creator Studio backups now include your photos. Older backups still import."]], ["2026.12.11", "11 Dec 2026", 1, ["Habits now have two buttons: Done and Missed. Missed breaks the streak and is counted separately.", "New Vault tab to save notes and links, each with a title. Search, pin, copy and open links directly.", "Vault has its own Export backup and Import backup.", "Storage meter at the bottom shows how much browser storage is used.", "New website description, and a version list (What's new) inside the app."]], ["2026.12.10", "10 Dec 2026", 1, ["Rough ideas in Creator Studio for quick unfinished video ideas, with tags and search.", "Habits in the Journal: make your own habits and pick the days.", "All app text rewritten in English.", "Website description and sitemap updated for the new link, and backup buttons renamed to Export backup / Import backup (9 Dec)."]], ["2026.12.09", "9 Dec 2026", 1, ["Creator Studio added: video ideas, thumbnail plans and scripts.", "Teleprompter, Split view and thumbnail ratios.", "Themes to choose from.", "Streak added to the Journal.", "App renamed to Young Harsu Workspace.", "Fixed slow app opening."]], ["2026.12.07", "7 Dec 2026", 1, ["Backup export and merge import.", "Tick sound for the focus timer.", "Full screen button for the focus timer.", "Note below the task box.", "Sitemap added for search engines."]], ["2026.12.06", "6 Dec 2026", 1, ["First version of the app: daily journal with tasks and a focus timer.", "Google verification file added."]]];
   (function () {
     $('#appver').textContent = 'Version ' + VERSIONS[0][0];
     var box = $('#wnlist');
@@ -2642,7 +2996,7 @@ YHDB.init().then(function () {
     $('#wnclose').addEventListener('click', function () { toggle(false); });
   })();
   /* "NEW" label that goes away by itself after a week */
-  [['yh-new-habits', '#hnew'], ['yh-new-rough', '#rnew'], ['yh-new-vault', '#vnew']].forEach(function (p) {
+  [['yh-new-goals', '#gnew'], ['yh-new-habits', '#hnew'], ['yh-new-rough', '#rnew'], ['yh-new-vault', '#vnew']].forEach(function (p) {
     var first = Date.now();
     try { first = +localStorage.getItem(p[0]) || first; localStorage.setItem(p[0], String(first)); } catch (e) {}
     $(p[1]).hidden = Date.now() - first >= 7 * 86400000;
@@ -2661,7 +3015,7 @@ YHDB.init().then(function () {
   }
 
   function downloadBackup(days, prefix) {
-    var payload = { app: 'young-harsu-journal', version: 1, exported: new Date().toISOString(), days: days, habits: habits };
+    var payload = { app: 'young-harsu-journal', version: 1, exported: new Date().toISOString(), days: days, habits: habits, goals: goals };
     var blob = new Blob([JSON.stringify(payload, null, 1)], { type: 'application/json' });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
@@ -2743,20 +3097,20 @@ YHDB.init().then(function () {
   $('#bexport').addEventListener('click', function () {
     flush();
     var all = collectAll();
-    if (!Object.keys(all).length && !habits.length) { bnote('There is no data to export yet.'); return; }
+    if (!Object.keys(all).length && !habits.length && !goals.length) { bnote('There is no data to export yet.'); return; }
     askExport({
       help: 'Choose how much of your Journal to put in the backup file. Text is small: even a whole year usually fits in well under 1 MB.',
       groups: [{ key: 'range', title: 'Days to include', value: 'all', options: [['today', 'Today'], ['7', 'Last 7 days'], ['28', 'Last 28 days'], ['all', 'All data']] }],
       info: function (sel) {
         var d = pickDays(all, sel.range);
-        return plural(Object.keys(d).length, 'day') + ' of data' + (habits.length ? ' and ' + plural(habits.length, 'habit') : '') + ', about ' + fmtBytes(JSON.stringify({ days: d, habits: habits }).length) + '.';
+        return plural(Object.keys(d).length, 'day') + ' of data' + (habits.length ? ' and ' + plural(habits.length, 'habit') : '') + (goals.length ? ', ' + plural(goals.length, 'goal') : '') + ', about ' + fmtBytes(JSON.stringify({ days: d, habits: habits, goals: goals }).length) + '.';
       }
     }).then(function (sel) {
       if (!sel) return;
       var days = pickDays(all, sel.range), n = Object.keys(days).length;
       downloadBackup(days, 'young-harsu-backup');
       sfx('done');
-      bnote('Backup ready: ' + plural(n, 'day') + ' of data' + (habits.length ? ', ' + plural(habits.length, 'habit') : '') + '. Check your Downloads folder.');
+      bnote('Backup ready: ' + plural(n, 'day') + ' of data' + (habits.length ? ', ' + plural(habits.length, 'habit') : '') + (goals.length ? ', ' + plural(goals.length, 'goal') : '') + '. Check your Downloads folder.');
     });
   });
 
@@ -2773,14 +3127,14 @@ YHDB.init().then(function () {
     rd.onload = function () {
       var data;
       try { data = JSON.parse(rd.result); } catch (err) { bnote('This is not a valid backup file.'); input.value = ''; return; }
-      if (!data || data.app !== 'young-harsu-journal' || ((!data.days || typeof data.days !== 'object') && !Array.isArray(data.habits))) {
-        bnote('This does not look like a Journal backup file. If it is a Creator Studio backup, import it in the Creator Studio tab.'); input.value = ''; return;
+      if (!data || data.app !== 'young-harsu-journal' || ((!data.days || typeof data.days !== 'object') && !Array.isArray(data.habits) && !Array.isArray(data.goals))) {
+        bnote(data && data.app === 'young-harsu-all' ? 'This is an all-workspaces backup. Use Backup all at the top, then Import all.' : 'This does not look like a Journal backup file. If it is a Creator Studio backup, import it in the Creator Studio tab.'); input.value = ''; return;
       }
       flush();
       var keys = data.days && typeof data.days === 'object' ? Object.keys(data.days).filter(function (k) { return DAYRE.test(k); }) : [];
-      var inHabits = Array.isArray(data.habits) ? data.habits : [];
-      if (!keys.length && !inHabits.length) { bnote('No data found in this file.'); input.value = ''; return; }
-      var before = collectAll(), hadData = Object.keys(before).length || habits.length;
+      var inHabits = Array.isArray(data.habits) ? data.habits : [], inGoals = Array.isArray(data.goals) ? data.goals : [];
+      if (!keys.length && !inHabits.length && !inGoals.length) { bnote('No data found in this file.'); input.value = ''; return; }
+      var before = collectAll(), hadData = Object.keys(before).length || habits.length || goals.length;
       if (hadData) downloadBackup(before, 'young-harsu-safety-backup');
       var newDays = 0, mergedDays = 0, addedTasks = 0;
       keys.forEach(function (k) {
@@ -2799,12 +3153,118 @@ YHDB.init().then(function () {
         lsSet(k, out);
         pushDb(k, JSON.parse(JSON.stringify(out)));
       });
-      var hm = mergeHabits(inHabits);
-      cur = norm(lsGet(viewKey));
+      var hm = mergeHabits(inHabits), gm = mergeGoals(inGoals);
+      cur = norm(lsGet(viewKey)); drawGoals();
       renderAll();
       input.value = '';
-      if (!newDays && !mergedDays && !hm.added && !hm.ticks) bnote('Nothing new found. Everything is already in the app.');
-      else bnote('Import done: ' + newDays + ' new days, ' + mergedDays + ' days merged' + (addedTasks ? ', ' + addedTasks + ' new tasks' : '') + (hm.added || hm.ticks ? ', ' + hm.added + ' new habits, ' + hm.ticks + ' habit ticks' : '') + '.' + (hadData ? ' A safety backup of your current data was also downloaded.' : ''));
+      if (!newDays && !mergedDays && !hm.added && !hm.ticks && !gm) bnote('Nothing new found. Everything is already in the app.');
+      else bnote('Import done: ' + newDays + ' new days, ' + mergedDays + ' days merged' + (addedTasks ? ', ' + addedTasks + ' new tasks' : '') + (hm.added || hm.ticks ? ', ' + hm.added + ' new habits, ' + hm.ticks + ' habit ticks' : '') + (gm ? ', ' + plural(gm, 'new goal') : '') + '.' + (hadData ? ' A safety backup of your current data was also downloaded.' : ''));
+    };
+    rd.readAsText(f);
+  });
+
+  /* ---------- backup all: Journal + Creator Studio + Vault in one file ---------- */
+  var allT = null;
+  function allnote(m) { var n = $('#allnote'); n.textContent = m; clearTimeout(allT); allT = setTimeout(function () { n.textContent = ''; }, 12000); }
+  $('#allbtn').addEventListener('click', function () {
+    var box = $('#allbox'); box.hidden = !box.hidden;
+    $('#allbtn').setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
+    if (!box.hidden) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  $('#allclose').addEventListener('click', function () { $('#allbox').hidden = true; $('#allbtn').setAttribute('aria-expanded', 'false'); });
+  function allPick(all, sel) {
+    var p = creatorPick(sel);
+    return {
+      days: pickDays(all, sel.range), li: p.li, lr: p.lr, ids: p.ids,
+      items: recent(vault, sel.range).filter(function (v) { return sel.arch !== 'no' || !v.arch; })
+    };
+  }
+  function allCount(p) { return Object.keys(p.days).length + p.li.length + p.lr.length + p.items.length + habits.length + goals.length; }
+  $('#allexport').addEventListener('click', function () {
+    flush();
+    var all = collectAll();
+    if (!Object.keys(all).length && !habits.length && !goals.length && !ideas.length && !rough.length && !vault.length) { allnote('There is no data to export yet.'); return; }
+    var groups = [{ key: 'range', title: 'What to include', value: 'all', options: [['today', 'Today'], ['7', 'Last 7 days'], ['28', 'Last 28 days'], ['all', 'All data']] }];
+    if (ideas.some(function (i) { return i.imgId; })) groups.push({ key: 'photos', title: 'Reference photos', value: 'yes', options: [['yes', 'With photos'], ['no', 'Without photos']] });
+    if (vault.some(function (v) { return v.arch; })) groups.push({ key: 'arch', title: 'Vault Archive', value: 'yes', options: [['yes', 'With Archive'], ['no', 'Without Archive']] });
+    askExport({
+      help: 'Choose how much of everything to put in one backup file: Journal days, Creator Studio ideas and Vault items from that time. Habits and goals are always included. Text is small. Photos make a backup big, so you can leave them out.',
+      groups: groups,
+      info: function (sel) {
+        var p = allPick(all, sel);
+        return Promise.all(p.ids.map(function (id) { return YHDB.getImg(id); })).then(function (recs) {
+          var bytes = JSON.stringify({ d: p.days, h: habits, g: goals, i: p.li.map(stripIdea), r: p.lr, v: p.items }).length;
+          recs.forEach(function (r) { if (r && r.orig) bytes += r.orig.size * 4 / 3; });
+          return plural(Object.keys(p.days).length, 'journal day') + ', ' + plural(p.li.length + p.lr.length, 'idea') + ', ' + plural(p.items.length, 'Vault item') + (p.ids.length ? ', ' + plural(p.ids.length, 'photo') : '') + ', about ' + fmtBytes(bytes) + '.';
+        });
+      }
+    }).then(function (sel) {
+      if (!sel) return;
+      var p = allPick(all, sel), images = {};
+      allnote('Preparing backup...');
+      p.ids.reduce(function (q, id) {
+        return q.then(function () { return YHDB.getImg(id); }).then(function (rec) {
+          return rec && rec.orig ? blobToData(rec.orig).then(function (d) { images[id] = { data: d }; }) : null;
+        });
+      }, Promise.resolve()).then(function () {
+        var payload = { app: 'young-harsu-all', version: 1, exported: new Date().toISOString(), days: p.days, habits: habits, goals: goals, ideas: p.li.map(stripIdea), rough: p.lr, images: images, vault: p.items };
+        var url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 1)], { type: 'application/json' }));
+        var a = document.createElement('a'); a.href = url; a.download = 'young-harsu-all-backup-' + todayKey() + '.json';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+        sfx('done');
+        var np = Object.keys(images).length;
+        allnote('Backup ready: ' + plural(Object.keys(p.days).length, 'journal day') + ', ' + plural(p.li.length + p.lr.length, 'idea') + ', ' + plural(p.items.length, 'Vault item') + (np ? ', ' + plural(np, 'photo') : '') + '. Check your Downloads folder.');
+      }).catch(function () { allnote('Could not prepare the backup. Please try again.'); });
+    });
+  });
+  $('#allimportl').addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#allimport').click(); } });
+  $('#allimport').addEventListener('change', function (e) {
+    var input = e.target, f = input.files && input.files[0];
+    if (!f) return;
+    if (f.size > 200 * 1024 * 1024) { allnote('This file is too large (limit 200 MB).'); input.value = ''; return; }
+    var rd = new FileReader();
+    rd.onerror = function () { allnote('Could not read this file.'); input.value = ''; };
+    rd.onload = function () {
+      var data = null;
+      try { data = JSON.parse(rd.result); } catch (err) {}
+      input.value = '';
+      if (!data || typeof data !== 'object') { allnote('This is not a valid backup file.'); return; }
+      if (data.app !== 'young-harsu-all') {
+        allnote(data.app === 'young-harsu-journal' ? 'This is a Journal backup. Import it in the Journal tab.' : data.app === 'young-harsu-creator' ? 'This is a Creator Studio backup. Import it in the Creator Studio tab.' : data.app === 'young-harsu-vault' ? 'This is a Vault backup. Import it in the Vault tab.' : 'This does not look like an all-workspaces backup file.');
+        return;
+      }
+      flush();
+      var keys = data.days && typeof data.days === 'object' ? Object.keys(data.days).filter(function (k) { return DAYRE.test(k); }) : [];
+      var inIdeas = Array.isArray(data.ideas) ? data.ideas : [];
+      allnote('Importing...');
+      var r = { days: 0, merged: 0, habits: 0, goals: 0, ideas: 0, rough: 0, vault: 0 };
+      keys.forEach(function (k) {
+        var inc = norm(data.days[k]);
+        if (isEmpty(inc)) return;
+        var loc = norm(lsGet(k)), out;
+        if (isEmpty(loc)) { out = inc; r.days++; if (!out.updated) out.updated = new Date().toISOString(); }
+        else {
+          out = mergeDay(loc, inc);
+          if (JSON.stringify(out) === JSON.stringify(loc)) return;
+          out.updated = new Date().toISOString(); r.merged++;
+        }
+        lsSet(k, out); pushDb(k, JSON.parse(JSON.stringify(out)));
+      });
+      var hm = mergeHabits(Array.isArray(data.habits) ? data.habits : []);
+      r.habits = hm.added + hm.ticks;
+      r.goals = mergeGoals(Array.isArray(data.goals) ? data.goals : []);
+      cur = norm(lsGet(viewKey)); renderAll(); drawGoals();
+      adoptIncoming(inIdeas, data.images).then(function (added) {
+        r.ideas = mergeIdeas(inIdeas); r.rough = mergeRough(data.rough);
+        saveIdeas(); saveRough(); added.forEach(releaseImg); drawHome();
+        r.vault = mergeVault(data.vault); saveVault(); drawVault();
+        var total = r.days + r.merged + r.habits + r.goals + r.ideas + r.rough + r.vault;
+        allnote(total
+          ? 'Import done: ' + r.days + ' new journal days' + (r.merged ? ', ' + r.merged + ' merged' : '') + ', ' + plural(r.habits, 'habit change') + ', ' + plural(r.goals, 'new goal') + ', ' + plural(r.ideas, 'new idea') + ', ' + plural(r.rough, 'new rough idea') + ', ' + plural(r.vault, 'new Vault item') + '.'
+          : 'Nothing new found. Everything is already here.');
+        sfx('done');
+      }).catch(function () { allnote('Import failed. Please try again.'); });
     };
     rd.readAsText(f);
   });
