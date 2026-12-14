@@ -1,8 +1,14 @@
-const VERSION = 'yh-journal-v8';
-const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
+const VERSION = 'yh-journal-v9';
+const PAGE = './index.html';
+const EXTRA = ['./', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(
+    caches.open(VERSION)
+      // the page itself must be saved; the other files are optional, so one missing icon cannot break the install
+      .then((c) => c.add(PAGE).then(() => Promise.all(EXTRA.map((u) => c.add(u).catch(() => {})))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (e) => {
@@ -21,14 +27,17 @@ self.addEventListener('fetch', (e) => {
   if (!sameOrigin && !isFont) return;
 
   if (req.mode === 'navigate') {
-    // Page: try network first so updates arrive, fall back to the saved copy offline.
+    const saved = () => caches.match(PAGE);
+    // Page: network first so updates arrive. A 404 or server error counts as a failure, so the saved copy is used.
     const net = fetch(req, { cache: 'no-cache' }).then((res) => {
-      if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put('./index.html', copy)); }
+      if (!res.ok) throw new Error('bad response');
+      const copy = res.clone();
+      caches.open(VERSION).then((c) => c.put(PAGE, copy));
       return res;
     });
     // Slow or stuck network: open the saved copy after 3 seconds.
-    const slow = new Promise((resolve) => setTimeout(resolve, 3000)).then(() => caches.match('./index.html')).then((hit) => hit || net);
-    e.respondWith(Promise.race([net, slow]).catch(() => caches.match('./index.html')));
+    const slow = new Promise((resolve) => setTimeout(resolve, 3000)).then(saved).then((hit) => hit || net);
+    e.respondWith(Promise.race([net, slow]).catch(() => saved().then((hit) => hit || Response.error())));
     e.waitUntil(net.catch(() => {}));
     return;
   }
@@ -38,7 +47,7 @@ self.addEventListener('fetch', (e) => {
       const net = fetch(req).then((res) => {
         if (res && (res.ok || res.type === 'opaque')) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
         return res;
-      }).catch(() => hit);
+      }).catch(() => hit || Response.error());
       return hit || net;
     })
   );
